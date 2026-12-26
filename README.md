@@ -1,14 +1,14 @@
 # plato-predict
 
-> Time series prediction primitives for PLATO — naive, moving average, exponential smoothing, linear regression, ARIMA
+> Time series prediction primitives for PLATO — last value, moving average, exponential smoothing and a fitted line
 
 ## What This Does
 
-plato-predict provides lightweight statistical prediction methods for tile streams. No ML frameworks required. It implements five models: naive (last value), moving average, exponential smoothing, linear regression, and ARIMA(0,1,1). Each model can be fitted to data and used to predict future values with confidence estimates.
+plato-predict provides lightweight statistical forecasts for tile streams. No ML frameworks required. It has four: naive (last value), moving average, simple exponential smoothing and a least-squares line, plus z-score anomaly flags, error measures and forward-chaining cross-validation. ARIMA is not implemented: the `Arima` variant returns `NotSupported`.
 
 ## The Key Idea
 
-Before deploying a neural network, try statistics. A naive predictor ("tomorrow will be like today") is surprisingly hard to beat. Moving average smooths out noise. Exponential smoothing weights recent observations more. Linear regression captures trends. ARIMA combines differencing with moving average. For most sensor data, one of these is good enough.
+Before deploying a neural network, try statistics. A naive predictor ("tomorrow will be like today") is surprisingly hard to beat. Moving average smooths out noise. Exponential smoothing weights recent observations more. Linear regression captures trends.
 
 ## Install
 
@@ -21,69 +21,51 @@ cargo add plato-predict
 ```rust
 use plato_predict::*;
 
-let ts = TimeSeries::from_tiles(&[
-    (1000, 20.0), (2000, 21.0), (3000, 22.0),
-    (4000, 23.0), (5000, 24.0),
-]);
+fn main() -> Result<(), PredictError> {
+    let ts = TimeSeries::from_tiles(&[
+        (1000, 20.0), (2000, 21.0), (3000, 22.0),
+        (4000, 23.0), (5000, 24.0),
+    ]);
 
-// Fit and predict with exponential smoothing
-let fit = fit_exponential_smoothing(&ts.values, 0.3);
-let prediction = predict_next(&fit, 1); // 1 step ahead
-println!("Predicted: {:.1} (confidence: {:.2})", prediction.value, prediction.confidence);
+    let p = exponential_smoothing_predict(&ts, 0.3, 1)?;
+    println!("Predicted: {:.1} (error so far: {:?})", p.value, p.error_std);
 
-// Anomaly scoring
-let scores = anomaly_scores(&ts.values, &fit);
-for score in &scores {
-    if score.is_anomaly {
-        println!("Anomaly at value {:.1} (score: {:.2})", score.value, score.score);
+    // A line can be read at any timestamp.
+    let fit = linear_regression_fit(&ts)?;
+    println!("At 6000: {:.1}", linear_regression_predict(&fit, 6000)?.value);
+
+    for score in detect_anomalies(&ts, 1.2)? {
+        if score.is_anomaly {
+            println!("Anomaly at value {:.1} (score: {:.2})", score.value, score.score);
+        }
     }
+    Ok(())
 }
 ```
 
 ## API Reference
 
-| Type | Description |
+| Item | Description |
 |---|---|
 | `TimeSeries { values, timestamps }` | Observations. `from_tiles()`, `train_test_split()` |
-| `PredictionModel` | `Naive` / `MovingAverage` / `ExponentialSmoothing` / `LinearRegression` / `Arima` |
-| `Prediction { value, confidence, horizon, model }` | A single prediction |
-| `ModelFit { model, params, residual_std, fitted }` | Fitted model parameters |
-| `AnomalyScore { value, score, threshold, is_anomaly }` | Per-observation anomaly detection |
+| `naive_predict`, `moving_average_predict`, `exponential_smoothing_predict` | Flat forecasts |
+| `linear_regression_fit`, `linear_regression_predict`, `residual_analysis` | Line of value against timestamp |
+| `detect_anomalies` | z-score flag per observation |
+| `cross_validate` | Mean absolute error per fold, training only on earlier values |
+| `mean_absolute_error`, `root_mean_square_error` | Error measures |
 
-### Fitting Functions
+Everything that can fail returns `Result<_, PredictError>`: empty series, NaN, infinity, mismatched lengths and out-of-range parameters are errors.
 
-```rust
-fit_naive(&values);
-fit_moving_average(&values, window);
-fit_exponential_smoothing(&values, alpha);
-fit_linear_regression(&values);
-fit_arima(&values, p, d, q);
-```
+## Limits
 
-### Prediction
-
-```rust
-predict_next(&fit, horizon);    // One step
-predict_n(&fit, n);             // Multiple steps
-anomaly_scores(&values, &fit);  // Score each observation
-```
-
-## How It Works
-
-**Naive**: y[t+1] = y[t]. Surprisingly effective baseline.
-
-**Moving Average**: y[t+1] = mean(y[t-w..t]). Smooths noise.
-
-**Exponential Smoothing**: y[t+1] = α·y[t] + (1-α)·ŷ[t]. Recursive; α controls responsiveness.
-
-**Linear Regression**: Fits y = a + b·t via least squares. Captures trends.
-
-**ARIMA(0,1,1)**: Differencing + exponential smoothing on differences. Handles non-stationary data.
+- `error_std` is the root mean square of past errors, not a probability or a confidence interval.
+- With `n` values no z-score can exceed `(n - 1) / sqrt(n)`, so a threshold of 3 flags nothing in 10 or fewer values.
+- The `horizon` of a flat forecast is recorded but does not change the value.
 
 ## Testing
 
-29 tests: naive prediction, moving average, exponential smoothing, linear regression, ARIMA, anomaly scoring, train/test split, confidence intervals, edge cases.
+`cargo test`
 
 ## License
 
-Apache-2.0
+MIT
