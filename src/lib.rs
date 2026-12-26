@@ -95,7 +95,8 @@ impl TimeSeries {
             return 0.0;
         }
         let m = self.mean();
-        let variance = self.values.iter().map(|v| (v - m).powi(2)).sum::<f64>() / (self.values.len() - 1) as f64;
+        let variance = self.values.iter().map(|v| (v - m).powi(2)).sum::<f64>()
+            / (self.values.len() - 1) as f64;
         variance.sqrt()
     }
 }
@@ -130,7 +131,11 @@ pub fn moving_average_predict(series: &TimeSeries, window: usize, horizon: usize
 }
 
 /// Simple exponential smoothing forecast.
-pub fn exponential_smoothing_predict(series: &TimeSeries, alpha: f64, horizon: usize) -> Prediction {
+pub fn exponential_smoothing_predict(
+    series: &TimeSeries,
+    alpha: f64,
+    horizon: usize,
+) -> Prediction {
     if series.values.is_empty() {
         return Prediction {
             value: 0.0,
@@ -309,9 +314,7 @@ pub fn cross_validate(series: &TimeSeries, model: PredictionModel, folds: usize)
             PredictionModel::MovingAverage => {
                 moving_average_predict(&train, 3.min(train.values.len()), 1)
             }
-            PredictionModel::ExponentialSmoothing => {
-                exponential_smoothing_predict(&train, 0.3, 1)
-            }
+            PredictionModel::ExponentialSmoothing => exponential_smoothing_predict(&train, 0.3, 1),
             PredictionModel::LinearRegression => {
                 let fit = linear_regression_fit(&train);
                 // Predict at midpoint of test set
@@ -324,7 +327,10 @@ pub fn cross_validate(series: &TimeSeries, model: PredictionModel, folds: usize)
             }
         };
 
-        let mae = test_actual.iter().map(|a| (a - pred.value).abs()).sum::<f64>()
+        let mae = test_actual
+            .iter()
+            .map(|a| (a - pred.value).abs())
+            .sum::<f64>()
             / test_actual.len() as f64;
         mae_per_fold.push(mae);
     }
@@ -390,13 +396,8 @@ mod tests {
 
     #[test]
     fn naive_last_value_propagated() {
-        let ts = TimeSeries::from_tiles(&[
-            (100, 1.0),
-            (200, 2.0),
-            (300, 3.0),
-            (400, 4.0),
-            (500, 5.0),
-        ]);
+        let ts =
+            TimeSeries::from_tiles(&[(100, 1.0), (200, 2.0), (300, 3.0), (400, 4.0), (500, 5.0)]);
         let p = naive_predict(&ts, 3);
         assert_eq!(p.value, 5.0);
         assert_eq!(p.horizon, 3);
@@ -424,13 +425,7 @@ mod tests {
 
     #[test]
     fn ma_window_3() {
-        let ts = TimeSeries::from_tiles(&[
-            (1, 10.0),
-            (2, 20.0),
-            (3, 30.0),
-            (4, 40.0),
-            (5, 50.0),
-        ]);
+        let ts = TimeSeries::from_tiles(&[(1, 10.0), (2, 20.0), (3, 30.0), (4, 40.0), (5, 50.0)]);
         let p = moving_average_predict(&ts, 3, 1);
         // last 3: 30, 40, 50 => avg 40
         assert!((p.value - 40.0).abs() < 1e-9);
