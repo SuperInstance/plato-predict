@@ -1,11 +1,11 @@
 [package]
 name = "plato-predict"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-license = "Apache-2.0"
-description = "Time series prediction primitives for PLATO tile streams"
+license = "MIT"
+description = "Simple forecasts for a value series: last value, moving average, exponential smoothing, line fit, z-score anomalies"
+exclude = ["AGENT.md", "memory/", ".github/"]
 repository = "https://github.com/SuperInstance/plato-predict"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-uuid = { version = "1", features = ["v4"] }
