@@ -10,5 +10,6 @@ Breaking: prediction, fitting, cross-validation and error functions return `Resu
 - `Arima` returns `NotSupported`; it ran exponential smoothing before.
 - Empty, NaN and mismatched input is an error instead of NaN, zero or a panic.
 - Very small and very large values are scored correctly.
+- All earlier unit tests are kept; those that expected 0 for empty input, or compared slices of different lengths, are corrected.
 - Unused `uuid` dependency removed. Licence is now MIT.
 - The README now describes functions that exist.

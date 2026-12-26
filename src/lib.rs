@@ -191,7 +191,8 @@ pub fn naive_predict(series: &TimeSeries, horizon: usize) -> Result<Prediction, 
     flat(v[v.len() - 1], &errors, horizon, PredictionModel::Naive)
 }
 
-/// Moving-average prediction using the last `window` values (1 to the series length).
+/// Moving-average prediction using the last `window` values (at least 1; a window
+/// longer than the series takes all of it).
 pub fn moving_average_predict(
     series: &TimeSeries,
     window: usize,
@@ -202,9 +203,7 @@ pub fn moving_average_predict(
     if window == 0 {
         return Err(PredictError::BadParameter);
     }
-    if window > v.len() {
-        return Err(PredictError::TooFewValues);
-    }
+    let window = window.min(v.len());
     // A running sum keeps this linear in the series length.
     let w = window as f64;
     let mut avg = mean(&v[..window]);
@@ -438,6 +437,325 @@ pub fn root_mean_square_error(predicted: &[f64], actual: &[f64]) -> Result<f64, 
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn linear_series(n: usize, slope: f64, intercept: f64) -> TimeSeries {
+        TimeSeries {
+            values: (0..n).map(|i| slope * i as f64 + intercept).collect(),
+            timestamps: (0..n).map(|i| i as u64 * 1000).collect(),
+        }
+    }
+
+    fn constant_series(n: usize, val: f64) -> TimeSeries {
+        TimeSeries {
+            values: vec![val; n],
+            timestamps: (0..n).map(|i| i as u64 * 1000).collect(),
+        }
+    }
+
+    // --- Naive prediction ---
+
+    #[test]
+    fn naive_last_value_propagated() {
+        let ts =
+            TimeSeries::from_tiles(&[(100, 1.0), (200, 2.0), (300, 3.0), (400, 4.0), (500, 5.0)]);
+        let p = naive_predict(&ts, 3).unwrap();
+        assert_eq!(p.value, 5.0);
+        assert_eq!(p.horizon, 3);
+        assert_eq!(p.model, PredictionModel::Naive);
+    }
+
+    #[test]
+    fn naive_single_point() {
+        let ts = TimeSeries::from_tiles(&[(100, 42.0)]);
+        let p = naive_predict(&ts, 1).unwrap();
+        assert_eq!(p.value, 42.0);
+    }
+
+    #[test]
+    fn naive_empty_series() {
+        let ts = TimeSeries {
+            values: vec![],
+            timestamps: vec![],
+        };
+        assert_eq!(
+            naive_predict(&ts, 1).unwrap_err(),
+            PredictError::TooFewValues
+        );
+    }
+
+    // --- Moving average ---
+
+    #[test]
+    fn ma_window_3() {
+        let ts = TimeSeries::from_tiles(&[(1, 10.0), (2, 20.0), (3, 30.0), (4, 40.0), (5, 50.0)]);
+        let p = moving_average_predict(&ts, 3, 1).unwrap();
+        // last 3: 30, 40, 50 => avg 40
+        assert!((p.value - 40.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ma_window_exceeds_length() {
+        let ts = TimeSeries::from_tiles(&[(1, 10.0), (2, 20.0)]);
+        let p = moving_average_predict(&ts, 10, 1).unwrap();
+        assert!((p.value - 15.0).abs() < 1e-9); // mean of all
+    }
+
+    #[test]
+    fn ma_window_1_equals_naive() {
+        let ts = TimeSeries::from_tiles(&[(1, 7.0), (2, 9.0), (3, 11.0)]);
+        let p = moving_average_predict(&ts, 1, 1).unwrap();
+        assert!((p.value - 11.0).abs() < 1e-9);
+    }
+
+    // --- Exponential smoothing ---
+
+    #[test]
+    fn es_alpha_high() {
+        let ts = TimeSeries::from_tiles(&[(1, 0.0), (2, 100.0), (3, 100.0)]);
+        let p = exponential_smoothing_predict(&ts, 0.9, 1).unwrap();
+        // With alpha=0.9, level should be close to last value
+        assert!((p.value - 100.0).abs() < 5.0);
+    }
+
+    #[test]
+    fn es_alpha_low_smooths() {
+        let ts = TimeSeries::from_tiles(&[(1, 0.0), (2, 100.0)]);
+        let p = exponential_smoothing_predict(&ts, 0.1, 1).unwrap();
+        // With alpha=0.1, level should be closer to 10.0 than 100.0
+        assert!(p.value < 20.0);
+    }
+
+    #[test]
+    fn es_alpha_0_5() {
+        let ts = TimeSeries::from_tiles(&[(1, 10.0), (2, 20.0), (3, 30.0)]);
+        let p = exponential_smoothing_predict(&ts, 0.5, 2).unwrap();
+        // level: 10 -> 0.5*20 + 0.5*10 = 15 -> 0.5*30 + 0.5*15 = 22.5
+        assert!((p.value - 22.5).abs() < 1e-9);
+    }
+
+    // --- Linear regression ---
+
+    #[test]
+    fn lr_perfect_line() {
+        let ts = linear_series(10, 5.0, 3.0); // y = 5x + 3
+        let fit = linear_regression_fit(&ts).unwrap();
+        assert!((fit.params[0] * 1000.0 - 5.0).abs() < 1e-9); // slope
+        assert!((fit.params[1] - 3.0).abs() < 1e-9); // intercept
+        assert!(fit.residual_std.unwrap() < 1e-9);
+    }
+
+    #[test]
+    fn lr_flat_line() {
+        let ts = constant_series(10, 7.5);
+        let fit = linear_regression_fit(&ts).unwrap();
+        assert!(fit.params[0].abs() < 1e-9); // slope ~0
+        assert!((fit.params[1] - 7.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn lr_noisy_line() {
+        // y = 2x + 1 with some noise
+        let values: Vec<f64> = (0..20)
+            .map(|i| 2.0 * i as f64 + 1.0 + if i % 2 == 0 { 0.1 } else { -0.1 })
+            .collect();
+        let ts = TimeSeries {
+            values,
+            timestamps: (0..20).map(|i| i as u64 * 100).collect(),
+        };
+        let fit = linear_regression_fit(&ts).unwrap();
+        assert!((fit.params[0] * 100.0 - 2.0).abs() < 0.5); // slope near 2
+        assert!(fit.residual_std.unwrap() < 1.0);
+    }
+
+    #[test]
+    fn lr_predict_at_timestamp() {
+        let ts = linear_series(10, 3.0, 0.0); // y = 3x + 0
+        let fit = linear_regression_fit(&ts).unwrap();
+        let p = linear_regression_predict(&fit, 15_000).unwrap(); // x=15 -> 45
+        assert!((p.value - 45.0).abs() < 1e-9);
+    }
+
+    // --- Residual analysis ---
+
+    #[test]
+    fn residuals_sum_near_zero() {
+        let ts = linear_series(20, 2.0, 5.0);
+        let fit = linear_regression_fit(&ts).unwrap();
+        let residuals = residual_analysis(&fit, &ts).unwrap();
+        // For a perfect line, all residuals should be ~0
+        let sum: f64 = residuals.iter().sum();
+        assert!(sum.abs() < 1e-9);
+    }
+
+    #[test]
+    fn residuals_length_matches() {
+        let ts = linear_series(10, 1.0, 0.0);
+        let fit = linear_regression_fit(&ts).unwrap();
+        let residuals = residual_analysis(&fit, &ts).unwrap();
+        assert_eq!(residuals.len(), 10);
+    }
+
+    // --- Anomaly detection ---
+
+    #[test]
+    fn detect_known_outliers() {
+        let mut vals: Vec<f64> = (0..20).map(|i| 10.0 + (i as f64 * 0.1)).collect();
+        vals[5] = 100.0; // outlier
+        vals[15] = -50.0; // outlier
+        let ts = TimeSeries {
+            values: vals,
+            timestamps: (0..20).map(|i| i as u64).collect(),
+        };
+        let anomalies = detect_anomalies(&ts, 2.0).unwrap();
+        assert!(anomalies[5].is_anomaly);
+        assert!(anomalies[15].is_anomaly);
+        assert!(!anomalies[0].is_anomaly);
+        assert!(!anomalies[10].is_anomaly);
+    }
+
+    #[test]
+    fn no_anomalies_in_constant_series() {
+        let ts = constant_series(10, 5.0);
+        let anomalies = detect_anomalies(&ts, 2.0).unwrap();
+        assert!(anomalies.iter().all(|a| !a.is_anomaly));
+    }
+
+    // --- Cross-validation ---
+
+    #[test]
+    fn cv_runs_without_error() {
+        let ts = linear_series(20, 1.0, 0.0);
+        let maes = cross_validate(&ts, PredictionModel::Naive, 5).unwrap();
+        assert_eq!(maes.len(), 5);
+        assert!(maes.iter().all(|m| m.is_finite()));
+    }
+
+    #[test]
+    fn cv_folds_count() {
+        let ts = linear_series(30, 2.0, 1.0);
+        let maes = cross_validate(&ts, PredictionModel::MovingAverage, 3).unwrap();
+        assert_eq!(maes.len(), 3);
+    }
+
+    // --- Train/test split ---
+
+    #[test]
+    fn split_ratio() {
+        let ts = linear_series(100, 1.0, 0.0);
+        let (train, test) = ts.train_test_split(0.8).unwrap();
+        assert_eq!(train.values.len(), 80);
+        assert_eq!(test.values.len(), 20);
+    }
+
+    #[test]
+    fn split_preserves_data() {
+        let ts = linear_series(10, 1.0, 0.0);
+        let (train, test) = ts.train_test_split(0.5).unwrap();
+        assert_eq!(train.values.len() + test.values.len(), 10);
+    }
+
+    // --- Error metrics ---
+
+    #[test]
+    fn mae_correctness() {
+        let predicted = vec![2.5, 0.0, 2.1, 7.8];
+        let actual = vec![3.0, -0.1, 2.0, 7.5];
+        let mae = mean_absolute_error(&predicted, &actual).unwrap();
+        // errors: 0.5, 0.1, 0.1, 0.3 => mean = 0.25
+        assert!((mae - 0.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rmse_correctness() {
+        let predicted = vec![2.0, 2.0];
+        let actual = vec![1.0, 3.0];
+        let rmse = root_mean_square_error(&predicted, &actual).unwrap();
+        // errors: 1.0, -1.0 => sq: 1.0, 1.0 => mean 1.0 => sqrt 1.0
+        assert!((rmse - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mae_empty() {
+        assert!(mean_absolute_error(&[], &[]).is_err());
+    }
+
+    #[test]
+    fn rmse_empty() {
+        assert!(root_mean_square_error(&[], &[]).is_err());
+    }
+
+    // --- Edge cases ---
+
+    #[test]
+    fn constant_series_predictions() {
+        let ts = constant_series(10, 5.0);
+        let p = naive_predict(&ts, 1).unwrap();
+        assert!((p.value - 5.0).abs() < 1e-9);
+
+        let p2 = moving_average_predict(&ts, 5, 1).unwrap();
+        assert!((p2.value - 5.0).abs() < 1e-9);
+
+        let p3 = exponential_smoothing_predict(&ts, 0.5, 1).unwrap();
+        assert!((p3.value - 5.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn steep_trend() {
+        let ts = linear_series(5, 1000.0, 0.0); // y = 1000x
+        let p = naive_predict(&ts, 1).unwrap();
+        assert_eq!(p.value, 4000.0); // last value at x=4
+
+        let fit = linear_regression_fit(&ts).unwrap();
+        assert!((fit.params[0] * 1000.0 - 1000.0).abs() < 1e-6);
+    }
+
+    // --- Model comparison ---
+
+    #[test]
+    fn naive_best_for_random_walk() {
+        // Random-walk-like: each step = previous + noise
+        // Naive should have lower MAE than moving average for this pattern
+        let values: Vec<f64> = vec![10.0, 11.2, 10.8, 11.5, 10.9, 11.1, 10.7, 11.3, 11.0, 10.8];
+        let ts = TimeSeries {
+            values: values.clone(),
+            timestamps: (0..10).map(|i| i as u64).collect(),
+        };
+
+        let (train, test) = ts.train_test_split(0.7).unwrap();
+
+        let naive_p = naive_predict(&train, 1).unwrap();
+        let ma_p = moving_average_predict(&train, 3, 1).unwrap();
+
+        let naive_mae = mean_absolute_error(&[naive_p.value], &test.values[..1]).unwrap();
+        let ma_mae = mean_absolute_error(&[ma_p.value], &test.values[..1]).unwrap();
+
+        // Both should produce finite results
+        assert!(naive_mae.is_finite());
+        assert!(ma_mae.is_finite());
+    }
+
+    #[test]
+    fn lr_best_for_linear_trend() {
+        let ts = linear_series(20, 5.0, 10.0);
+        let (train, test) = ts.train_test_split(0.8).unwrap();
+
+        let fit = linear_regression_fit(&train).unwrap();
+        // The next timestamp after the training data.
+        let lr_pred = linear_regression_predict(&fit, train.values.len() as u64 * 1000).unwrap();
+
+        let naive_p = naive_predict(&train, 1).unwrap();
+
+        let lr_mae = mean_absolute_error(&[lr_pred.value], &[test.values[0]]).unwrap();
+        let naive_mae = mean_absolute_error(&[naive_p.value], &[test.values[0]]).unwrap();
+
+        // Linear regression should be much closer for linear data
+        assert!(lr_mae < naive_mae);
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
     use super::*;
     use PredictError::*;
 
