@@ -1,8 +1,10 @@
 [package]
 name = "plato-predict"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 license = "MIT"
+readme = "README.md"
+documentation = "https://docs.rs/plato-predict"
 description = "Simple forecasts for a value series: last value, moving average, exponential smoothing, line fit, z-score anomalies"
 exclude = ["AGENT.md", "memory/", ".github/"]
 repository = "https://github.com/SuperInstance/plato-predict"

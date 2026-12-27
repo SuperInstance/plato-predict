@@ -1,3 +1,4 @@
+#![doc = include_str!("../README.md")]
 //! # plato-predict
 //!
 //! Simple forecasts for a series of values: last value, moving average, exponential
